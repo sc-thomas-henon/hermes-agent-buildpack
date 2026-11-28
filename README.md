@@ -57,6 +57,10 @@ The buildpack applies when the application root contains:
    - `HERMES_HOME` (default `/app/.hermes`),
    - `API_SERVER_HOST=0.0.0.0` and `API_SERVER_PORT=$PORT` so the gateway's
      API server listens on the port Scalingo expects.
+6. When `HERMES_PROFILE_NAME` is set, clones `HERMES_PROFILE_REPO` at
+   `HERMES_PROFILE_REF`, validates the distribution name, and stages the profile
+   into `/app/.hermes/profiles/<name>`. A profile selector makes that directory
+   the runtime `HERMES_HOME`; credentials and runtime state are not copied.
 
 `bin/release` declares the default process type:
 
@@ -71,6 +75,10 @@ Provide your own `Procfile` in the app to override it.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `HERMES_AGENT_VERSION` | `v0.23.4` (see `conf/versions.sh`) | Git tag of NousResearch/hermes-agent to install |
+| `HERMES_PROFILE_NAME` | unset | Profile name; when set, the buildpack fetches the named distribution and activates its profile home |
+| `HERMES_PROFILE_REPO` | unset | GitHub HTTPS URL or local Git path containing the profile distribution; required with `HERMES_PROFILE_NAME` |
+| `HERMES_PROFILE_REF` | `main` | Branch or tag to fetch from `HERMES_PROFILE_REPO` |
+| `HERMES_PROFILE_GITHUB_TOKEN` | unset | Read-only GitHub token for private profile repos; set as a secret app variable, used only during build, then unset before the app starts |
 | `APT_FILE_MANIFEST` | `<app>/Aptfile` | Extra apt packages file |
 | `BUILDPACK_DEBUG` | unset | Set to any value for `set -x` in compile |
 | `HERMES_UV_EXTRAS` | unset | Space-separated uv extras installed from upstream's `uv.lock` at compile time (e.g. `messaging edge-tts` for Telegram/Discord bots + voice, `voice` for local faster-whisper STT) |
@@ -80,6 +88,20 @@ Provide your own `Procfile` in the app to override it.
 | `HERMES_TTS_VOICE` | unset | Baked as `tts.edge.voice` (e.g. `fr-FR-DeniseNeural`) |
 | `HERMES_VOICE_AUTO_TTS` / `HERMES_VOICE_AUTO_TTS_MODE` | unset | Baked as `voice.auto_tts` / `voice.auto_tts_mode` (gateway voice replies) |
 | `HERMES_CONFIG_YAML` | unset | Optional complete Hermes config supplied as a secret app variable. Written at each container boot to `$HERMES_HOME/config.yaml` (mode 0600); never baked into the image |
+
+When `HERMES_PROFILE_NAME` is set, the buildpack clones the repository named by
+`HERMES_PROFILE_REPO` at `HERMES_PROFILE_REF` and requires the manifest's
+`name` to match. It stages `distribution.yaml`, `config.yaml`, `SOUL.md`,
+`mcp.json`, `skills/`, and `plugins/` into the profile home. Cron jobs are not
+staged. For a private GitHub repository, set `HERMES_PROFILE_GITHUB_TOKEN` as a
+Scalingo secret with read-only contents access. The build uses a temporary
+askpass helper; the token is not embedded in the clone URL, written to the
+image, or left in the runtime environment. The app does not need GitHub access
+once the build is complete.
+
+`HERMES_CONFIG_YAML`, when present, is written after the staged files at each
+container boot and therefore overrides that profile's `config.yaml`. Leave it
+unset when the repository's `config.yaml` should be authoritative.
 
 # The dashboard buildpack owns the UI app; this gateway buildpack only ships
 # the Hermes runtime and does not bake the dashboard's selected config into it.
