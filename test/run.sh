@@ -39,6 +39,8 @@ if [ "${1:-}" = "--compile" ]; then
   "$TMP/build/.venv/bin/hermes" --version
   test -d "$TMP/build/hermes-src"
   test -f "$TMP/build/.profile.d/hermes.sh"
+  test "$(grep -c 'HERMES_CONFIG_YAML' "$TMP/build/.profile.d/hermes.sh")" -ge 1
+  test "$(grep -c 'HERMES_CONFIG_YAML' "$TMP/build/.hermes/config.yaml" 2>/dev/null || true)" -eq 0
   echo "OK"
 else
   echo "== compile skipped (pass --compile to run it, e.g. inside scalingo/scalingo-26) =="

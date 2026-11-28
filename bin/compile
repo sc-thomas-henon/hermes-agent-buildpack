@@ -22,7 +22,11 @@ bp_install_system_packages "$BUILD_DIR"
 bp_setup_python "$BUILD_DIR"
 bp_install_hermes
 bp_install_app_requirements "$BUILD_DIR"
-bp_write_hermes_config "$BUILD_DIR"
+# Build-time STT/TTS/voice options remain for gateway deployments, but a full
+# secret config belongs to runtime and must not be copied into the image.
+if [ -z "$(bp_env HERMES_CONFIG_YAML "")" ]; then
+  bp_write_hermes_config "$BUILD_DIR"
+fi
 
 status "Writing .profile.d/hermes.sh"
 mkdir -p "${BUILD_DIR}/.profile.d"
@@ -35,6 +39,17 @@ export HERMES_HOME="${HERMES_HOME:-/app/.hermes}"
 # the gateway's api_server platform (see gateway/config_env.py in hermes-agent).
 export API_SERVER_HOST="${API_SERVER_HOST:-0.0.0.0}"
 export API_SERVER_PORT="${API_SERVER_PORT:-${PORT:-8642}}"
+# Write the full config from the secret environment variable at each container
+# boot. Secrets stay in platform config; config.yaml is only materialized at
+# runtime and recreated after restarts.
+if [ -n "${HERMES_CONFIG_YAML:-}" ]; then
+  _config_old_umask="$(umask)"
+  umask 077
+  mkdir -p "$HERMES_HOME"
+  printf '%s\n' "$HERMES_CONFIG_YAML" > "$HERMES_HOME/config.yaml"
+  chmod 600 "$HERMES_HOME/config.yaml"
+  umask "$_config_old_umask"
+fi
 # Bridge credential app env vars into $HERMES_HOME/.env (0600) at boot: the
 # gateway resolves provider credentials through the profile secret scope
 # (<home>/.env), and under multiplexing a scope miss never falls back to

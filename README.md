@@ -79,13 +79,15 @@ Provide your own `Procfile` in the app to override it.
 | `HERMES_TTS_PROVIDER` | unset | Baked as `tts.provider` (`edge` \| `elevenlabs` \| `openai` \| …) |
 | `HERMES_TTS_VOICE` | unset | Baked as `tts.edge.voice` (e.g. `fr-FR-DeniseNeural`) |
 | `HERMES_VOICE_AUTO_TTS` / `HERMES_VOICE_AUTO_TTS_MODE` | unset | Baked as `voice.auto_tts` / `voice.auto_tts_mode` (gateway voice replies) |
+| `HERMES_CONFIG_YAML` | unset | Optional complete Hermes config supplied as a secret app variable. Written at each container boot to `$HERMES_HOME/config.yaml` (mode 0600); never baked into the image |
 
-`HERMES_STT_*`/`HERMES_TTS_*`/`HERMES_VOICE_*` are compile-time only (they generate
-the baked `config.yaml`, since the container fs is ephemeral and these keys have
-no env mapping upstream). Secrets never go in `config.yaml`: any `*_API_KEY`,
-`*_BOT_TOKEN` and `VOICE_TOOLS_OPENAI_KEY` app env var is bridged into
-`$HERMES_HOME/.env` (0600) at container boot by `.profile.d/hermes.sh`.
-
+# The dashboard buildpack owns the UI app; this gateway buildpack only ships
+# the Hermes runtime and does not bake the dashboard's selected config into it.
+The runtime config secret is still supported on this gateway buildpack: if you
+set it on this app, the startup profile writes it to `$HERMES_HOME/config.yaml`.
+For your current setup, the model/Live plugin/UI options should be owned by the
+`hermes-agent-dashboard` app's `HERMES_CONFIG_YAML`, since that is the app
+running the dashboard process.
 ## Voice (Discord voice channels, Telegram/Discord voice notes)
 
 `libopus0` is installed for the Discord Opus codec and `ffmpeg` for audio
