@@ -39,19 +39,26 @@ echo "OK"
 
 echo "== profile distribution staging =="
 PROFILE_APP="$TMP/profile-app"
+PROFILE_REPO="$TMP/my-hermes"
 PROFILE_ENV="$TMP/profile-env"
-mkdir -p "$PROFILE_APP/skills/tech-digest" "$PROFILE_APP/sessions" "$PROFILE_APP/memories" "$PROFILE_APP/logs" "$PROFILE_ENV"
-printf 'name: tech-digest\nversion: 0.1.0\n' > "$PROFILE_APP/distribution.yaml"
-printf 'model:\n  provider: openrouter\n' > "$PROFILE_APP/config.yaml"
-printf '# Tech Digest\n' > "$PROFILE_APP/SOUL.md"
-printf 'name: tech-digest\n' > "$PROFILE_APP/skills/tech-digest/SKILL.md"
-printf 'should-not-copy\n' > "$PROFILE_APP/skills/tech-digest/.env"
-printf 'should-not-copy\n' > "$PROFILE_APP/.env"
-printf '{"token":"should-not-copy"}\n' > "$PROFILE_APP/auth.json"
-printf 'session data\n' > "$PROFILE_APP/sessions/session.jsonl"
-printf 'memory data\n' > "$PROFILE_APP/memories/MEMORY.md"
-printf 'runtime log\n' > "$PROFILE_APP/logs/gateway.log"
+mkdir -p "$PROFILE_APP" "$PROFILE_REPO/skills/tech-digest" "$PROFILE_REPO/sessions" "$PROFILE_REPO/memories" "$PROFILE_REPO/logs" "$PROFILE_ENV"
+printf 'name: tech-digest\nversion: 0.1.0\n' > "$PROFILE_REPO/distribution.yaml"
+printf 'model:\n  provider: openrouter\n' > "$PROFILE_REPO/config.yaml"
+printf '# Tech Digest from profile repository\n' > "$PROFILE_REPO/SOUL.md"
+printf 'name: tech-digest\n' > "$PROFILE_REPO/skills/tech-digest/SKILL.md"
+printf 'should-not-copy\n' > "$PROFILE_REPO/skills/tech-digest/.env"
+printf 'should-not-copy\n' > "$PROFILE_REPO/.env"
+printf '{"token":"should-not-copy"}\n' > "$PROFILE_REPO/auth.json"
+printf 'session data\n' > "$PROFILE_REPO/sessions/session.jsonl"
+printf 'memory data\n' > "$PROFILE_REPO/memories/MEMORY.md"
+printf 'runtime log\n' > "$PROFILE_REPO/logs/gateway.log"
+git -C "$PROFILE_REPO" init -q -b main
+git -C "$PROFILE_REPO" add -A
+git -C "$PROFILE_REPO" -c user.name=BuildpackTest -c user.email=buildpack-test@example.invalid commit -qm 'fixture profile'
+printf 'wrong source\n' > "$PROFILE_APP/SOUL.md"
 printf 'tech-digest\n' > "$PROFILE_ENV/HERMES_PROFILE_NAME"
+printf '%s\n' "$PROFILE_REPO" > "$PROFILE_ENV/HERMES_PROFILE_REPO"
+printf 'main\n' > "$PROFILE_ENV/HERMES_PROFILE_REF"
 ENV_DIR="$PROFILE_ENV"
 source "$BP_DIR/lib/common.sh"
 source "$BP_DIR/lib/profile.sh"
@@ -59,7 +66,7 @@ bp_stage_hermes_profile "$PROFILE_APP"
 PROFILE_HOME="$PROFILE_APP/.hermes/profiles/tech-digest"
 test -f "$PROFILE_HOME/distribution.yaml"
 test -f "$PROFILE_HOME/config.yaml"
-test -f "$PROFILE_HOME/SOUL.md"
+grep -q 'from profile repository' "$PROFILE_HOME/SOUL.md"
 test -f "$PROFILE_HOME/skills/tech-digest/SKILL.md"
 test ! -e "$PROFILE_HOME/skills/tech-digest/.env"
 test ! -e "$PROFILE_HOME/.env"
@@ -70,10 +77,11 @@ test ! -e "$PROFILE_HOME/logs"
 bp_write_profile_selector "$PROFILE_APP"
 test -f "$PROFILE_APP/.profile.d/000_hermes_profile.sh"
 (
-  export HERMES_PROFILE_NAME=tech-digest
+  export HERMES_PROFILE_NAME=tech-digest HERMES_PROFILE_GITHUB_TOKEN=test-only-secret
   unset HERMES_HOME
   source "$PROFILE_APP/.profile.d/000_hermes_profile.sh"
   test "$HERMES_HOME" = /app/.hermes/profiles/tech-digest
+  test -z "${HERMES_PROFILE_GITHUB_TOKEN:-}"
 )
 (
   export HERMES_PROFILE_NAME=tech-digest HERMES_HOME=/custom/hermes-home
