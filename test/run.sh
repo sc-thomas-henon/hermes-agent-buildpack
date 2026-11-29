@@ -158,6 +158,23 @@ if plugin_case >/dev/null 2>&1; then
 fi
 echo "OK"
 
+echo "== local patches: every patches/*.patch applies to the pinned tag =="
+# The patch files are verified against the tag the buildpack actually pins, so a
+# patch that no longer applies fails here rather than on a production build.
+PATCH_TAG="$(bash -c 'source "$1/conf/versions.sh"; printf %s "$HERMES_AGENT_VERSION"' _ "$BP_DIR")"
+PATCH_SRC="${TMP}/patch-check"
+if ! git clone -q --depth 1 --branch "$PATCH_TAG" https://github.com/NousResearch/hermes-agent.git "$PATCH_SRC" 2>/dev/null; then
+  echo "SKIP: could not clone hermes-agent $PATCH_TAG (offline?)"
+else
+  for patch_file in "$BP_DIR"/patches/*.patch; do
+    [ -e "$patch_file" ] || continue
+    git -C "$PATCH_SRC" apply -p1 --check --whitespace=nowarn "$patch_file" \
+      || { echo "FAIL: $(basename "$patch_file") does not apply to $PATCH_TAG"; exit 1; }
+  done
+  echo "OK"
+  rm -rf "$PATCH_SRC"
+fi
+
 if [ "${1:-}" = "--compile" ]; then
   echo "== compile fixture app (needs root + network) =="
   "$BP_DIR/bin/compile" "$TMP/build" "$TMP/cache" "$TMP/env"

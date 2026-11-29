@@ -1,0 +1,383 @@
+diff --git a/hermes_cli/auth_oauth_pkce_plugin.py b/hermes_cli/auth_oauth_pkce_plugin.py
+index 5f4b09c5..11507573 100644
+--- a/hermes_cli/auth_oauth_pkce_plugin.py
++++ b/hermes_cli/auth_oauth_pkce_plugin.py
+@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
+ 
+ POOL_SOURCE = "manual:loopback_pkce"  # ``manual:`` prefix = never pruned by load_pool() re-seeding
+ _LOOPBACK_LITERALS = frozenset({"127.0.0.1", "::1"})
++_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
++_DEVICE_TIMEOUT = 10.0  # the device code and the token POST are short requests, like _TOKEN_TIMEOUT
+ 
+ 
+ @dataclass(frozen=True)
+@@ -54,6 +56,11 @@ class OAuthPKCEConfig:
+     allowed_hosts: tuple[str, ...] = ()
+     timeout_seconds: float = 180.0
+     label: str = ""
++    # RFC 8628 device authorization endpoint. When set, :func:`login` prints a user
++    # code and polls the token endpoint instead of binding a loopback redirect: the
++    # only flow that completes where no port can be reached (a container, a remote
++    # host without a tunnel, a session with no browser).
++    device_authorization_url: str = ""
+     # Confidential client behind a broker: called with the grant fields (``grant_type``, ``code`` /
+     # ``refresh_token``, ``redirect_uri``, ``code_verifier``) INSTEAD of POSTing ``token_url``; returns
+     # the token-endpoint JSON or raises ``AuthError``. The broker holds the client secret, so the
+@@ -93,6 +100,11 @@ def validate_config(provider: str, cfg: OAuthPKCEConfig) -> None:
+     if not _host_allowed(token_host, allowlist):
+         raise _err(provider, f"OAuth token_url host {token_host!r} is not on the allowlist "
+                    f"{sorted(allowlist)}.", "oauth_token_host_rejected")
++    if cfg.device_authorization_url:
++        device_host = _endpoint_host(provider, "device_authorization_url", cfg.device_authorization_url)
++        if not _host_allowed(device_host, allowlist):
++            raise _err(provider, f"OAuth device_authorization_url host {device_host!r} is not on the "
++                       f"allowlist {sorted(allowlist)}.", "oauth_token_host_rejected")
+     if not 0 <= int(cfg.redirect_port) <= 65535:
+         raise _err(provider, "OAuth redirect_port must be within 0..65535.", "oauth_redirect_invalid")
+ 
+@@ -167,6 +179,8 @@ def login(provider: str, cfg: OAuthPKCEConfig, *, open_browser: bool = True) ->
+         _pkce_code_challenge, _pkce_code_verifier, _print_loopback_ssh_hint, _serve_loopback_callback)
+ 
+     validate_config(provider, cfg)
++    if cfg.device_authorization_url:
++        return _device_login(provider, cfg, open_browser=open_browser)
+     path = cfg.redirect_path if cfg.redirect_path.startswith("/") else f"/{cfg.redirect_path}"
+     err = lambda message, code: _err(provider, message, code)
+     handler_cls, result = _make_loopback_callback_handler(path, display_name=cfg.label or provider)
+@@ -214,6 +228,75 @@ def login(provider: str, cfg: OAuthPKCEConfig, *, open_browser: bool = True) ->
+     }, code="oauth_token_exchange_failed")
+ 
+ 
++def _device_login(provider: str, cfg: OAuthPKCEConfig, *, open_browser: bool = True) -> dict[str, Any]:
++    """RFC 8628 device grant: print a user code, poll the token endpoint until approved.
++
++    No loopback listener and no redirect URI: the device (this host) never receives an
++    inbound connection, so the flow works behind a container, a NAT or an SSH session
++    with no tunnel. Google requires a client of type "TVs and Limited Input devices"
++    for this grant; any RFC 8628 IdP works the same way.
++    """
++    from hermes_cli.auth_constants import httpx
++    from hermes_cli.auth_device_flow import (
++        _poll_device_token_generic, _print_device_code_instructions)
++    from hermes_cli.auth import _default_verify
++    from hermes_cli.plugin_oauth import _json_object, _require_granted_scopes
++
++    err = lambda message, code: _err(provider, message, code)
++    scope = " ".join(cfg.scopes)
++    try:
++        response = httpx.post(
++            cfg.device_authorization_url,
++            data={"client_id": cfg.client_id, "scope": scope} if scope else {"client_id": cfg.client_id},
++            headers={"Accept": "application/json"}, timeout=_DEVICE_TIMEOUT,
++            verify=_default_verify(), follow_redirects=False)
++    except httpx.HTTPError as exc:
++        raise err(f"the device authorization request failed ({type(exc).__name__}).",
++                  "oauth_device_request_failed") from None
++    payload = _json_object(response)
++    if not 200 <= response.status_code < 300:
++        raise err(f"the device authorization endpoint answered HTTP {response.status_code} "
++                  f"({payload.get('error') or 'no error code'}).", "oauth_device_request_failed")
++    missing = [f for f in ("device_code", "user_code", "verification_uri", "expires_in")
++               if not payload.get(f)]
++    if missing:
++        raise err(f"the device authorization response is missing {', '.join(missing)}.",
++                  "oauth_device_request_failed")
++    verification = str(payload.get("verification_uri_complete") or payload["verification_uri"])
++    _print_device_code_instructions(verification, str(payload["user_code"]), open_browser=open_browser,
++                                    failure_dash="-")
++    device_code = str(payload["device_code"])
++
++    def post() -> Any:
++        return httpx.post(
++            cfg.token_url,
++            data={**cfg.extra_token_params, "grant_type": _DEVICE_GRANT_TYPE,
++                  "device_code": device_code, "client_id": cfg.client_id},
++            headers={"Accept": "application/json"}, timeout=_DEVICE_TIMEOUT,
++            verify=_default_verify(), follow_redirects=False)
++
++    def on_error(response: Any, body: Mapping[str, Any]) -> Exception:
++        code = str(body.get("error") or "")
++        description = str(body.get("error_description") or code or "no error code")
++        if code == "access_denied":
++            return err(f"authorization was denied ({description}).", "oauth_authorization_denied")
++        if code == "expired_token":
++            return err("the device code expired before it was approved; run the sign-in again.",
++                       "oauth_device_code_expired")
++        return err(f"the token endpoint refused the device grant ({description}).", "oauth_token_exchange_failed")
++
++    tokens = _poll_device_token_generic(
++        post, expires_in=int(payload["expires_in"]), poll_interval=int(payload.get("interval") or 5),
++        validate_success=lambda body: _require_granted_scopes(cfg, body, provider),
++        on_non_json_error=lambda response: err(
++            f"the token endpoint answered HTTP {response.status_code} without a JSON body.",
++            "oauth_token_exchange_failed"),
++        on_error=on_error,
++        on_timeout=lambda: err("the device authorization timed out before it was approved.",
++                               "oauth_device_code_expired"))
++    return _token_fields(provider, tokens, {"grant_type": _DEVICE_GRANT_TYPE}, "oauth_token_exchange_failed")
++
++
+ def _is_usable(access_token: Any, expires_at_ms: Any, now_ms: int) -> bool:
+     return bool(str(access_token or "").strip()) and (expires_at_ms is None or int(expires_at_ms) > now_ms)
+ 
+diff --git a/hermes_cli/plugin_oauth.py b/hermes_cli/plugin_oauth.py
+index 56688593..1d014851 100644
+--- a/hermes_cli/plugin_oauth.py
++++ b/hermes_cli/plugin_oauth.py
+@@ -47,6 +47,10 @@ class OAuthClient:
+     hosts: tuple[str, ...]
+     client_secret_env: str = ""
+     authorize_params: tuple[tuple[str, str], ...] = ()
++    # Optional RFC 8628 device endpoint: when set, sign-in posts here and prints a
++    # user code instead of binding a loopback redirect (the only flow a container
++    # with no public port and no browser can complete).
++    device_authorization_url: str = ""
+ 
+     @property
+     def fingerprint(self) -> str:
+@@ -93,6 +97,8 @@ def _entry_problems(entry: dict, where: str) -> list[str]:
+         f"{where}.id: {entry.get('id')!r} must be lowercase letters, digits and dashes"]
+     for field in ("authorize_url", "token_url"):
+         problems += _url_problems(f"{where}.{field}", entry.get(field))
++    if entry.get("device_authorization_url"):
++        problems += _url_problems(f"{where}.device_authorization_url", entry["device_authorization_url"])
+     scopes = entry.get("scopes")
+     if not (isinstance(scopes, list) and scopes and all(isinstance(s, str) and s.strip() for s in scopes)):
+         problems.append(f"{where}.scopes: must be a non-empty list of scope strings")
+@@ -116,7 +122,8 @@ def _client(entry: dict) -> OAuthClient:
+         id=entry["id"], authorize_url=entry["authorize_url"], token_url=entry["token_url"],
+         scopes=tuple(entry["scopes"]), client_id_env=entry["client_id_env"], hosts=tuple(entry["hosts"]),
+         client_secret_env=entry.get("client_secret_env") or "",
+-        authorize_params=tuple(sorted((entry.get("authorize_params") or {}).items())))
++        authorize_params=tuple(sorted((entry.get("authorize_params") or {}).items())),
++        device_authorization_url=entry.get("device_authorization_url") or "")
+ 
+ 
+ def parse_oauth_clients(manifest: Mapping[str, Any]) -> tuple[list[OAuthClient], list[str]]:
+@@ -351,7 +358,8 @@ def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = No
+     return OAuthPKCEConfig(
+         client_id=_env(client.client_id_env, "oauth_client_id_missing", key), authorize_url=client.authorize_url,
+         token_url=client.token_url, scopes=client.scopes, extra_authorize_params=dict(client.authorize_params),
+-        label=key, token_request=_token_request(client, key), timeout_seconds=timeout or 180.0)
++        label=key, token_request=_token_request(client, key), timeout_seconds=timeout or 180.0,
++        device_authorization_url=client.device_authorization_url)
+ 
+ 
+ # ── Bearer for credentialed_provider_request ───────────────────────────────────────────────────────
+diff --git a/tests/hermes_cli/test_plugin_oauth.py b/tests/hermes_cli/test_plugin_oauth.py
+index 2c1f9845..8eeb2408 100644
+--- a/tests/hermes_cli/test_plugin_oauth.py
++++ b/tests/hermes_cli/test_plugin_oauth.py
+@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ from types import SimpleNamespace
++from unittest import mock
+ from urllib.request import urlopen
+ 
+ import pytest
+@@ -102,6 +103,12 @@ def _auth(action: str, provider: str = KEY):
+     return plugin_oauth.handle_auth_action(action, args, provider)
+ 
+ 
++def _any_grant(key: str = KEY) -> dict | None:
++    """The stored grant, or None when the profile has no auth.json at all (a failed sign-in)."""
++    path = _home() / "auth.json"
++    return _grant(key) if path.exists() else None
++
++
+ def _grant(key: str = KEY) -> dict | None:
+     store = json.loads((_home() / "auth.json").read_text(encoding="utf-8-sig"))
+     return (store.get("plugin_oauth") or {}).get(key)
+@@ -569,3 +576,109 @@ def test_sign_in_is_refused_where_nobody_can_answer_the_browser(idp, monkeypatch
+     with pytest.raises(SystemExit, match="your own terminal"):
+         _auth("add")
+     assert idp.token_requests == [] and idp.opened == []
++
++
++# ── Device code (RFC 8628) for a plugin's own OAuth client ────────────────────────────────────────
++
++
++def _device_entry(idp: FakeIdP, **overrides) -> dict:
++    """The same client, signed in through its device endpoint instead of a loopback redirect."""
++    entry = _entry(idp, **overrides)
++    entry.setdefault("device_authorization_url", f"{idp.base}/device")
++    return entry
++
++
++def _approve_when_asked(idp: FakeIdP, monkeypatch) -> list:
++    """Approve the pending device code in the background, as a person would in the browser.
++
++    The real instructions printer still runs (so the URL and code are captured from what the
++    person actually sees); a helper thread waits for the code and approves it.
++    """
++    shown: list[tuple[str, str]] = []
++    # The device flow imports the printer inside _device_login, so this is what it resolves.
++    from hermes_cli import auth_device_flow
++
++    real_print = auth_device_flow._print_device_code_instructions
++
++    def instructions(url, code, **kwargs):
++        shown.append((url, code))
++        threading.Thread(target=_approve_device_code, args=(idp,), daemon=True).start()
++        return real_print(url, code, open_browser=False, failure_dash="-")
++
++    monkeypatch.setattr(auth_device_flow, "_print_device_code_instructions", instructions)
++    return shown
++
++
++def _approve_device_code(idp: FakeIdP) -> None:
++    for _ in range(200):
++        codes = [c for c, approved in idp.device_codes.items() if not approved]
++        if codes:
++            idp.approve_device(codes[0])
++            return
++        time.sleep(0.01)
++
++
++def test_device_code_sign_in_stores_the_grant_without_any_loopback_listener(idp, api, monkeypatch, capsys):
++    allowed, _ = api
++    plugin = _plugin(oauth=[_device_entry(idp)])
++    shown = _approve_when_asked(idp, monkeypatch)
++
++    assert _auth("add") is True
++
++    # The person saw the verification URL and the user code — never a localhost callback.
++    assert shown and shown[0][1] == "ABCD-EFGH"
++    assert "/device" in shown[0][0]
++    assert idp.device_requests and idp.device_requests[0]["client_id"] == CLIENT_ID
++    assert idp.device_requests[0]["scope"] == " ".join(SCOPES)
++    grant = _grant()
++    assert grant and grant["access_token"] and grant["refresh_token"]
++    assert any(r["grant_type"] == "urn:ietf:params:oauth:grant-type:device_code"
++               for r in idp.token_requests)
++    # The grant is a normal plugin grant: the API bearer flows from it.
++    assert plugin.call("google", allowed.url + "/v1/me", method="GET").status == 200
++    assert allowed.seen[0]["headers"]["Authorization"] == f"Bearer {grant['access_token']}"
++
++
++def test_device_code_sign_in_waits_for_approval_without_burning_the_code(idp, monkeypatch):
++    plugin = _plugin(oauth=[_device_entry(idp)])
++    from hermes_cli import auth_device_flow
++
++    with mock.patch.object(auth_device_flow, "_cancellable_sleep", lambda *_a, **_k: None):
++        _approve_when_asked(idp, monkeypatch)
++        assert _auth("add") is True
++
++    polls = [r for r in idp.token_requests if r["grant_type"].endswith("device_code")]
++    assert polls  # authorization_pending is polled again, not treated as an error
++    assert _grant()["access_token"]
++
++
++def test_device_code_denied_or_expired_is_an_auth_error_naming_the_re_run(idp, monkeypatch):
++    plugin = _plugin(oauth=[_device_entry(idp)])
++
++    def refuse(url, code, **kwargs):
++        for device_code in list(idp.device_codes):
++            del idp.device_codes[device_code]  # the code expires while the browser sits open
++
++    monkeypatch.setattr("hermes_cli.auth_device_flow._print_device_code_instructions", refuse)
++    with pytest.raises(SystemExit) as exit_info:
++        _auth("add")
++    assert "expired" in str(exit_info.value).lower()
++    assert _any_grant() is None  # nothing half-stored
++
++
++def test_partial_consent_over_the_device_grant_saves_nothing(idp, monkeypatch):
++    idp.granted_scope = SCOPES[0]  # the IdP granted one of the two declared scopes
++    plugin = _plugin(oauth=[_device_entry(idp)])
++    _approve_when_asked(idp, monkeypatch)
++
++    with pytest.raises(SystemExit) as exit_info:
++        _auth("add")
++    assert "permission" in str(exit_info.value).lower()
++    assert _any_grant() is None
++
++
++def test_device_endpoint_is_validated_like_the_other_two(idp):
++    entry = _device_entry(idp, device_authorization_url="http://device.example.com/d")
++    problems = plugin_oauth.oauth_admission_problems({"name": "voice2", "oauth": [entry]},
++                                                     _home() / "plugins" / "voice2")
++    assert any("device_authorization_url" in problem for problem in problems)
+diff --git a/tests/providers/fake_pkce_idp.py b/tests/providers/fake_pkce_idp.py
+index 8f1d24ec..ed9ea4ec 100644
+--- a/tests/providers/fake_pkce_idp.py
++++ b/tests/providers/fake_pkce_idp.py
+@@ -1,8 +1,11 @@
+ """Local fake OAuth IdP on 127.0.0.1 for the PKCE plugin helper (tests + live evidence).
+ 
+ /authorize  → 302 to redirect_uri?code=…&state=…  (records code_challenge)
++/device     → RFC 8628 device authorization: device_code + user_code + verification_uri
+ /token      → grant_type=authorization_code: verifies S256(code_verifier) == challenge, issues tokens
+               grant_type=refresh_token: rotates (old refresh token becomes invalid → 400)
++              grant_type=urn:ietf:params:oauth:grant-type:device_code: authorization_pending
++              until the user approves it (``idp.approve_device()``), then issues tokens
+ """
+ from __future__ import annotations
+ 
+@@ -18,6 +21,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
+ class FakeIdP:
+     def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+         self.codes: dict[str, str] = {}          # code -> code_challenge
++        self.device_codes: dict[str, bool] = {}  # device_code -> approved?
++        self.device_requests: list[dict] = []
+         self.refresh_tokens: set[str] = set()
+         self.token_requests: list[dict] = []
+         self.issued = 0
+@@ -27,6 +32,19 @@ class FakeIdP:
+             def log_message(self, *a):
+                 return
+ 
++            def do_POST(self):
++                if urlparse(self.path).path != "/device":
++                    return self._token()
++                body = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
++                form = {k: v[0] for k, v in body.items()}
++                idp.device_requests.append(form)
++                device_code = f"dc-{secrets.token_hex(8)}"
++                idp.device_codes[device_code] = False
++                return self._json(200, {
++                    "device_code": device_code, "user_code": "ABCD-EFGH",
++                    "verification_uri": f"{idp.base}/device", "verification_uri_complete": f"{idp.base}/device?c=ABCD-EFGH",
++                    "expires_in": 600, "interval": 1})
++
+             def do_GET(self):
+                 parsed = urlparse(self.path)
+                 if parsed.path != "/authorize":
+@@ -40,7 +58,7 @@ class FakeIdP:
+                 self.send_header("Location", f"{q['redirect_uri'][0]}?{urlencode({'code': code, 'state': state})}")
+                 self.end_headers()
+ 
+-            def do_POST(self):
++            def _token(self):
+                 if urlparse(self.path).path != "/token":
+                     self.send_response(404); self.end_headers(); return
+                 body = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
+@@ -58,6 +76,13 @@ class FakeIdP:
+                     if form.get("refresh_token") not in idp.refresh_tokens:
+                         return self._json(400, {"error": "invalid_grant"})
+                     idp.refresh_tokens.discard(form["refresh_token"])
++                elif grant == "urn:ietf:params:oauth:grant-type:device_code":
++                    device_code = form.get("device_code", "")
++                    if device_code not in idp.device_codes:
++                        return self._json(400, {"error": "expired_token"})
++                    if not idp.device_codes[device_code]:
++                        return self._json(400, {"error": "authorization_pending"})
++                    del idp.device_codes[device_code]
+                 else:
+                     return self._json(400, {"error": "unsupported_grant_type"})
+                 idp.issued += 1
+@@ -103,6 +128,13 @@ class FakeIdP:
+         self._thread.start()
+         return self
+ 
++    def approve_device(self, device_code: str | None = None) -> None:
++        """Mark the pending device code (the only one, by default) as approved."""
++        codes = [device_code] if device_code else list(self.device_codes)
++        for code in codes:
++            if code in self.device_codes:
++                self.device_codes[code] = True
++
+     def stop(self) -> None:
+         self.server.shutdown()
+         self.server.server_close()

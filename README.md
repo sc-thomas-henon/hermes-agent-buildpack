@@ -103,6 +103,31 @@ Currently carried:
   publishes the managed tool closure (`ffmpeg`, `pnpm`, `ripgrep`, …) when it is
   missing, instead of aborting with `tools not on PATH before venv sync` on a
   partially bootstrapped tree, which left the extra uninstalled.
+- `0002-plugin-oauth-device-code.patch` — `hermes auth add <plugin>:<id>` can
+  sign in through an RFC 8628 device code. A plugin's `oauth:` entry accepts an
+  optional `device_authorization_url`; when it is set, sign-in prints a
+  verification URL and a user code and polls the token endpoint, instead of
+  binding a loopback redirect on `127.0.0.1`. That redirect is the only flow
+  Hermes offered, and it cannot complete on this app: the container publishes no
+  port for it and Hermes refuses to start an OAuth sign-in from the gateway or
+  cron. Entries without the new key keep the loopback flow unchanged.
+
+### Signing in to a plugin's OAuth client on Scalingo
+
+`HERMES_HOME` is `/app/.hermes` and the profile's `auth.json` lives there, so a
+grant written once survives a redeploy. Signing in still needs a terminal
+attached to the container, because the flow is interactive:
+
+```bash
+scalingo --app hermes-agent run bash      # or a one-off container
+hermes auth add calendar-agenda:google    # prints a URL + code; approve from any device
+hermes auth status calendar-agenda:google # must report a live grant
+```
+
+With the `0002` patch above and a `device_authorization_url` in the plugin's
+manifest, that step needs no SSH tunnel and no reachable port: the code is
+approved from a browser or phone anywhere. Without it, the loopback flow needs a
+tunnel to the container's `127.0.0.1`, which Scalingo does not expose.
 
 ## Configuration variables
 
