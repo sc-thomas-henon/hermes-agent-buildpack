@@ -122,4 +122,33 @@ bp_write_profile_selector() {
   [ -f "$selector" ] || error "Hermes profile '${profile_name}' was not staged before runtime setup"
   mkdir -p "${build_dir}/.profile.d"
   cp "$BP_DIR/lib/profile-env.sh" "${build_dir}/.profile.d/000_hermes_profile.sh"
+
+  # The distribution's own boot hooks, run after the profile selector has exported
+  # HERMES_HOME. A profile file that cannot exist in the image (a rotated OAuth
+  # token, a generated config) is written here from a platform variable at every
+  # container start, instead of being lost on each redeploy. They are staged from
+  # the distribution only — this buildpack ships none of its own.
+  bp_install_profile_hooks "${build_dir}" "${profile_name}"
+}
+
+# bp_install_profile_hooks BUILD_DIR PROFILE — stage the distribution's .profile.d/.
+#
+# Each file is copied under a numbered name so ordering stays deterministic and a
+# profile cannot shadow the buildpack's own 000 profile selector. Every entry is
+# 0644: .profile.d files are sourced by the stack image, never executed, so the
+# executable bit would only invite running a hook directly.
+bp_install_profile_hooks() {
+  local build_dir="$1" profile_name="$2"
+  local src="${build_dir}/.hermes/profiles/${profile_name}/.profile.d"
+  [ -d "$src" ] || return 0
+  local hook name target index=10
+  for hook in "$src"/*; do
+    [ -f "$hook" ] || continue
+    name="$(basename "$hook")"
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || error "profile hook '${name}' has an invalid name"
+    target="$(printf '%s/.profile.d/0%02d_%s' "$build_dir" "$index" "$name")"
+    cp -f "$hook" "$target"
+    chmod 644 "$target"
+    index=$((index + 1))
+  done
 }
