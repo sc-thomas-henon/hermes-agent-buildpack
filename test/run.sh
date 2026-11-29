@@ -93,7 +93,32 @@ test -f "$PROFILE_APP/.profile.d/000_hermes_profile.sh"
 )
 echo "OK"
 
-echo "== plugin list: skipped when unset, rejected when malformed =="
+echo "== profile hooks: a distribution .profile.d/ boots after the profile selector =="
+HOOK_APP="$TMP/hook-app"
+PROFILE_ENV="$TMP/hook-env"
+mkdir -p "$HOOK_APP/.hermes/profiles/tech-digest" "$PROFILE_ENV"
+printf 'tech-digest' > "$PROFILE_ENV/HERMES_PROFILE_NAME"
+mkdir -p "$PROFILE_REPO/.profile.d"
+printf 'export FROM_PROFILE_HOOK=yes\n' > "$PROFILE_REPO/.profile.d/restore-thing.sh"
+printf 'export SHADOW=1\n' > "$PROFILE_REPO/.profile.d/00-hermes_profile.sh"
+cp -a "$PROFILE_REPO"/. "$HOOK_APP/.hermes/profiles/tech-digest/"
+(
+  source "$BP_DIR/lib/common.sh"
+  source "$BP_DIR/lib/profile.sh"
+  ENV_DIR="$PROFILE_ENV" bp_write_profile_selector "$HOOK_APP"
+) >/dev/null
+test -f "$HOOK_APP/.profile.d/011_restore-thing.sh"          # numbered after the selector
+test -f "$HOOK_APP/.profile.d/010_00-hermes_profile.sh"     # cannot shadow 000_
+# `set -e` is off inside a subshell that a test uses for assertions only, so a
+# failing `test` surfaces as a visible FAIL rather than a silent early exit.
+(
+  export HERMES_PROFILE_NAME=tech-digest
+  for f in "$HOOK_APP"/.profile.d/*.sh; do source "$f"; done
+  test "$FROM_PROFILE_HOOK" = yes
+  test -n "$HERMES_HOME"
+)
+echo "OK"
+
 # The buildpack reads its configuration through bp_env, i.e. from $ENV_DIR
 # files (Scalingo exports), not from plain shell variables.
 PLUGIN_BUILD="$TMP/plugin-build"

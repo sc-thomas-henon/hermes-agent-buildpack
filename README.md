@@ -87,6 +87,29 @@ process, so there is no host gateway to attach to or to double-bind.
 
 Provide your own `Procfile` in the app to override it.
 
+## Profile boot hooks
+
+A distribution may ship a `.profile.d/` directory next to `distribution.yaml`.
+`bp_write_profile_selector` stages every file in it into the app's `.profile.d/`,
+numbered from `010` upwards, after the buildpack's own `000_hermes_profile.sh`:
+
+```
+<distribution>/.profile.d/restore-thing.sh
+        ↓ at build time
+.profile.d/010_00-hermes_profile.sh   # the buildpack's selector, always first
+.profile.d/011_restore-thing.sh       # each distribution hook, numbered in order
+```
+
+The ordering guarantee matters: a hook runs *after* `HERMES_HOME` is exported, so
+it can write into the profile home. The prefix also stops a distribution from
+shadowing `000_hermes_profile.sh`. Hooks are sourced by the stack image, not
+executed, so they must `export` rather than `exec`; they are installed `0644`.
+
+This exists for state that cannot live in the image: an OAuth token or a
+generated config that has to be rebuilt from a platform variable at each
+container start, because `my-hermes` has no persistent volume and /app comes
+from the image.
+
 ## Local patches
 
 Fixes that are not yet in the pinned upstream tag are carried as patch files
