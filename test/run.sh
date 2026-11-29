@@ -93,6 +93,71 @@ test -f "$PROFILE_APP/.profile.d/000_hermes_profile.sh"
 )
 echo "OK"
 
+echo "== plugin list: skipped when unset, rejected when malformed =="
+# The buildpack reads its configuration through bp_env, i.e. from $ENV_DIR
+# files (Scalingo exports), not from plain shell variables.
+PLUGIN_BUILD="$TMP/plugin-build"
+mkdir -p "$PLUGIN_BUILD/.hermes/profiles/tech-digest"
+PLUGIN_ENV="$TMP/plugin-env"
+mkdir -p "$PLUGIN_ENV"
+plugin_case() (
+  source "$BP_DIR/lib/common.sh"
+  source "$BP_DIR/lib/plugins.sh"
+  ENV_DIR="$PLUGIN_ENV" HERMES_PROFILE_NAME=tech-digest bp_install_hermes_plugins "$PLUGIN_BUILD"
+)
+plugin_case >/dev/null
+test ! -d "$PLUGIN_BUILD/.hermes/plugins"
+printf 'fake-plugin\n' > "$PLUGIN_ENV/HERMES_PLUGIN_LIST"
+printf 'off\n' > "$PLUGIN_ENV/HERMES_PLUGINS_INSTALL"
+plugin_case >/dev/null
+test ! -d "$PLUGIN_BUILD/.hermes/plugins"
+rm -f "$PLUGIN_ENV/HERMES_PLUGINS_INSTALL"
+printf '../evil\n' > "$PLUGIN_ENV/HERMES_PLUGIN_LIST"
+if plugin_case >/dev/null 2>&1; then
+  echo "FAIL: a path-like plugin name should be rejected"
+  exit 1
+fi
+echo "OK"
+
+echo "== plugin list: installs through the official CLI into the staged profile =="
+PLUGIN_HOME="$PLUGIN_BUILD/.hermes/profiles/tech-digest"
+PIN="cb7faabcdcef8ada4b721730a995e5d60327018d"
+mkdir -p "$PLUGIN_BUILD/bin" "$TMP/fake-plugin-src"
+printf 'name: fake-plugin\nversion: 0.1.0\n' > "$TMP/fake-plugin-src/plugin.yaml"
+cat > "$PLUGIN_BUILD/bin/hermes" <<FAKE
+#!/usr/bin/env bash
+# Stand-in for the hermes CLI: asserts the exact invocation the buildpack must
+# make, then leaves a checkout at the catalog pin, like the real installer does.
+[ "\$1" = plugins ] && [ "\$2" = install ] || { echo "unexpected argv: \$*" >&2; exit 2; }
+[ "\$3" = fake-plugin ] || { echo "unexpected plugin: \$3" >&2; exit 2; }
+case " \$* " in *" --yes-deps "*) ;; *) echo "missing --yes-deps" >&2; exit 2 ;; esac
+case " \$* " in *" --no-enable "*) ;; *) echo "missing --no-enable" >&2; exit 2 ;; esac
+[ "\$HERMES_HOME" = "$PLUGIN_HOME" ] || { echo "wrong HERMES_HOME: \$HERMES_HOME" >&2; exit 2; }
+_dest="\$HERMES_HOME/plugins/fake-plugin"
+mkdir -p "\$_dest"
+cp "$TMP/fake-plugin-src/plugin.yaml" "\$_dest/"
+echo "Installed fake-plugin at $PIN"
+FAKE
+chmod 755 "$PLUGIN_BUILD/bin/hermes"
+printf 'fake-plugin\n' > "$PLUGIN_ENV/HERMES_PLUGIN_LIST"
+plugin_case >/dev/null
+test -f "$PLUGIN_HOME/plugins/fake-plugin/plugin.yaml"
+echo "OK"
+
+echo "== plugin list: a failed install fails the build, not silently =="
+cat > "$PLUGIN_BUILD/bin/hermes" <<'FAKE'
+#!/usr/bin/env bash
+echo "simulated catalog fetch failure" >&2
+exit 1
+FAKE
+chmod 755 "$PLUGIN_BUILD/bin/hermes"
+rm -rf "$PLUGIN_HOME/plugins/fake-plugin"
+if plugin_case >/dev/null 2>&1; then
+  echo "FAIL: a failed plugin install must fail the build"
+  exit 1
+fi
+echo "OK"
+
 if [ "${1:-}" = "--compile" ]; then
   echo "== compile fixture app (needs root + network) =="
   "$BP_DIR/bin/compile" "$TMP/build" "$TMP/cache" "$TMP/env"

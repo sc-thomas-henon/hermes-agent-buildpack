@@ -105,6 +105,8 @@ Provide your own `Procfile` in the app to override it.
 | `HERMES_TTS_VOICE` | unset | Baked as `tts.edge.voice` (e.g. `fr-FR-DeniseNeural`) |
 | `HERMES_VOICE_AUTO_TTS` / `HERMES_VOICE_AUTO_TTS_MODE` | unset | Baked as `voice.auto_tts` / `voice.auto_tts_mode` (gateway voice replies) |
 | `HERMES_CONFIG_YAML` | unset | Optional complete Hermes config supplied as a secret app variable. Written at each container boot to `$HERMES_HOME/config.yaml` (mode 0600); never baked into the image |
+| `HERMES_PLUGIN_LIST` | unset | Space-separated **plugin catalog** names installed at compile time with `hermes plugins install <name> --yes-deps --no-enable` (e.g. `calendar-agenda`). Hermes checks out the entry's reviewed 40-character SHA into the staged profile home; nothing is vendored in the profile repository |
+| `HERMES_PLUGINS_INSTALL` | `on` | Set to `off` to skip `HERMES_PLUGIN_LIST` entirely (e.g. a build with no network) |
 
 When `HERMES_PROFILE_NAME` is set, the buildpack clones the repository named by
 `HERMES_PROFILE_REPO` at `HERMES_PROFILE_REF` and requires the manifest's
@@ -115,6 +117,29 @@ Scalingo secret with read-only contents access. The build uses a temporary
 askpass helper; the token is not embedded in the clone URL, written to the
 image, or left in the runtime environment. The app does not need GitHub access
 once the build is complete.
+
+### Plugins come from the catalog, not from the profile
+
+`HERMES_PLUGIN_LIST` installs Hermes plugins the official way at compile time:
+`hermes plugins install <name> --yes-deps --no-enable`. The plugin catalog pins
+each entry to a reviewed 40-character commit and Hermes records that provenance,
+so a build ships exactly the code that was reviewed. This buildpack therefore
+never vendors plugin code into the image or into the profile repository: a
+vendored copy drifts from the reviewed pin silently, and `hermes plugins update`
+would overwrite the local changes without warning.
+
+Because the install runs during `bin/compile` (after the profile is staged), the
+plugin lives in the image: the container boots without reaching GitHub, and a
+restart costs nothing. Installation is not the same as activation — enable the
+plugin in the profile's `config.yaml` (`plugins.enabled`) or it sits on disk
+unused.
+
+A plugin that cannot be installed **fails the build**. An image silently missing
+a requested plugin would answer "tool not found" long after anyone remembers the
+build log. Set `HERMES_PLUGINS_INSTALL=off` to skip the step.
+
+The dashboard buildpack carries the same step (`HERMES_PLUGIN_LIST`), so both
+apps install the same pinned plugins.
 
 `HERMES_CONFIG_YAML`, when present, is written after the staged files at each
 container boot and therefore overrides that profile's `config.yaml`. Leave it
