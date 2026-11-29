@@ -69,8 +69,21 @@ The buildpack applies when the application root contains:
 `bin/release` declares the default process type:
 
 ```
-web: hermes gateway run
+web: hermes gateway run --force
 ```
+
+`--force` matters as soon as a profile is staged. With `HERMES_PROFILE_NAME`
+set, `.profile.d/000_hermes_profile.sh` points `HERMES_HOME` at
+`/app/.hermes/profiles/<name>`, i.e. a *named* profile home. Hermes serves every
+named profile from the single host gateway launched from the default profile, so
+`hermes gateway run` refuses to start a gateway of its own there — even with no
+host gateway running — and exits with code 78, which Scalingo reports as a
+`crashed-error` at boot. `--force` is Hermes' documented escape hatch for
+exactly this case: it starts the foreground gateway without asking the host
+process, which is what a one-profile container needs.
+
+The flag is harmless without a profile: a container runs a single gateway
+process, so there is no host gateway to attach to or to double-bind.
 
 Provide your own `Procfile` in the app to override it.
 

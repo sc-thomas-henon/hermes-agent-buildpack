@@ -35,6 +35,9 @@ cp -r "$BP_DIR/test/fixture-app" "$TMP/build"
 "$BP_DIR/bin/release" "$TMP/build" | tee "$TMP/release.yaml"
 grep -q "^default_process_types:" "$TMP/release.yaml"
 grep -q "web: hermes gateway run" "$TMP/release.yaml"
+# A staged profile points HERMES_HOME at a named profile home, where Hermes refuses a
+# gateway of its own unless --force is passed (exit 78 -> crashed-error at boot).
+grep -q "web: hermes gateway run --force" "$TMP/release.yaml"
 echo "OK"
 
 echo "== profile distribution staging =="
