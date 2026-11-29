@@ -10,12 +10,16 @@ in [Use a Custom Buildpack](https://doc.scalingo.com/platform/deployment/buildpa
 `bin/detect`, `bin/compile`, `bin/release`, plus a `.profile.d` script written
 into the app at build time.
 
+This buildpack is for the `hermes-agent` Scalingo application (agent/gateway).
+For `hermes-agent-dashboard`, use the
+[dashboard buildpack](https://github.com/sc-thomas-henon/hermes-agent-dashboard-buildpack).
+
 ## Usage
 
-Set the `BUILDPACK_URL` environment variable on your Scalingo application:
+Set `BUILDPACK_URL` on the `hermes-agent` Scalingo application:
 
 ```
-scalingo --app my-app env-set BUILDPACK_URL=https://github.com/sc-thomas-henon/hermes-agent-buildpack
+scalingo --app hermes-agent env-set BUILDPACK_URL=https://github.com/sc-thomas-henon/hermes-agent-buildpack
 ```
 
 To test a branch instead of the default branch, append `#branch-name` to the
