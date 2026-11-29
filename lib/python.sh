@@ -110,17 +110,30 @@ bp_install_hermes() {
 
   status "Writing bin/hermes wrappers"
   mkdir -p "${BUILD_DIR}/bin"
+  # Resolve the app root and the source checkout relative to the wrapper itself,
+  # never hardcoding /app: the same scripts must run during the build (app root
+  # is ${BUILD_DIR}, e.g. /build/<uuid>) and at runtime (app root is /app). The
+  # build's plugin installer runs bin/hermes from the build dir, so a baked-in
+  # /app/.venv path made it fail with "No such file or directory" and abort the
+  # build. hermes_cli is importable only via PYTHONPATH to the shipped source
+  # (the project is installed with --no-install-project), so expose it here too.
   cat > "${BUILD_DIR}/bin/hermes" <<'EOF'
 #!/usr/bin/env bash
-exec /app/.venv/bin/python -m hermes_cli.main "$@"
+_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${_root}/hermes-src${PYTHONPATH:+:$PYTHONPATH}"
+exec "${_root}/.venv/bin/python" -m hermes_cli.main "$@"
 EOF
   cat > "${BUILD_DIR}/bin/hermes-agent" <<'EOF'
 #!/usr/bin/env bash
-exec /app/.venv/bin/python -c 'import sys; from agent.legacy_cli import main; sys.exit(main())' "$@"
+_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${_root}/hermes-src${PYTHONPATH:+:$PYTHONPATH}"
+exec "${_root}/.venv/bin/python" -c 'import sys; from agent.legacy_cli import main; sys.exit(main())' "$@"
 EOF
   cat > "${BUILD_DIR}/bin/hermes-acp" <<'EOF'
 #!/usr/bin/env bash
-exec /app/.venv/bin/python -m acp_adapter.entry "$@"
+_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${_root}/hermes-src${PYTHONPATH:+:$PYTHONPATH}"
+exec "${_root}/.venv/bin/python" -m acp_adapter.entry "$@"
 EOF
   chmod +x "${BUILD_DIR}/bin/hermes" "${BUILD_DIR}/bin/hermes-agent" "${BUILD_DIR}/bin/hermes-acp"
 
